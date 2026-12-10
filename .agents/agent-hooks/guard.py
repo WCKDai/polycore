@@ -26,20 +26,25 @@ import sys
 EVIDENCE = re.compile(r"(^|/)(\.agents/evidence|\.eng-evidence)(/|$)")
 GATE_CONFIG = re.compile(r"(^|/)\.agents/engineering\.json$")
 HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
-READ_ONLY_COMMANDS = ("cat", "ls", "head", "tail", "less", "grep", "rg", "find", "wc", "eng",
+# echo/printf only print; a redirect of their output into evidence is caught separately below.
+READ_ONLY_COMMANDS = ("cat", "ls", "head", "tail", "less", "grep", "rg", "find", "wc", "eng", "echo", "printf",
                       "./.agents/bin/eng", ".agents/bin/eng")
 
 
 def strip_heredocs(command):
-    """Drop heredoc bodies; keep the line that opens each heredoc (it holds any redirect)."""
+    """Drop heredoc bodies; keep the line that opens each heredoc (it holds any redirect). A body
+    whose delimiter is unquoted still expands $(...) and `...`, so those commands are kept as lines
+    of their own and checked."""
     out, lines, i = [], command.split("\n"), 0
     while i < len(lines):
         line = lines[i]
         out.append(line)
-        delimiters = [m.group(2) for m in HEREDOC.finditer(line)]
+        heredocs = [(m.group(1), m.group(2)) for m in HEREDOC.finditer(line)]
         i += 1
-        for delimiter in delimiters:
+        for quote, delimiter in heredocs:
             while i < len(lines) and lines[i].strip() != delimiter:
+                if not quote:
+                    out += ["$(" + (a or b) + ")" for a, b in SUBSTITUTION.findall(lines[i])]
                 i += 1
             i += 1
     return "\n".join(out)
@@ -69,6 +74,10 @@ def split_commands(command):
             parts.append("".join(buf))
             buf = []
             i += 1
+        elif ch == "&" and not (i > 0 and command[i - 1] in "<>") and not command.startswith("&>", i):
+            # `a & b` runs b too; `2>&1`, `>&2` and `&>file` are redirects, not separators.
+            parts.append("".join(buf))
+            buf = []
         elif ch in ";|\n":
             parts.append("".join(buf))
             buf = []
@@ -170,7 +179,7 @@ COMMAND_KEYS = ("command", "cmd", "commandLine", "script")
 PATH_KEYS = ("file_path", "filePath", "path", "absolute_path", "notebook_path", "target_file")
 ARG_KEYS = ("tool_input", "toolInput", "input", "args", "arguments", "params", "parameters")
 READ_ONLY_TOOL = re.compile(r"read|view|cat|glob|grep|search|list|ls$|find|fetch", re.I)
-PATCH_PATH = re.compile(r"^\*\*\* (?:Add|Update|Delete) File: (.+)$", re.M)
+PATCH_PATH = re.compile(r"^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$", re.M)
 
 
 def tool_args(payload):

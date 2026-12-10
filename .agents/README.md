@@ -54,7 +54,7 @@ commands; this file explains the generic workflow. Do not duplicate the same rul
 | `eng verify --profile full` | Fast/full commands + required security scans. |
 | `eng impact --base <ref>` | Changed files, symbols, references, likely tests, contracts, dependents (from the `eng map` graph; import-aware for Python, JS/TS and Go, crate-aware for Rust), skills to load. |
 | `eng security [--json] [--require]` | gitleaks, semgrep, OSV, actionlint, zizmor when installed. |
-| `eng audit-actions` | Require every `uses:` to be a 40-hex commit SHA (or a reviewed exception). |
+| `eng audit-actions` | Require every `uses:` in `.github/workflows/` and `.agents/ci/` to be a 40-hex commit SHA (or a reviewed exception). Exit 1: unpinned references. Exit 2: something the audit cannot read with certainty (a quoted, escaped or flow-style `uses`, anchors/aliases/merge keys/tags, multiple documents, non-UTF-8, symlinks), so the result is incomplete, not clean. |
 | `eng audit-workflows [--json]` | Token permissions, `pull_request_target` checkouts and script injection in workflows. |
 | `eng apple test/build/destination --platform <p>` | Xcode build/test on a simulator that satisfies the deployment target, or the Mac. |
 | `eng provenance verify <statement> <artifacts...>` | Check artifacts against an in-toto/SLSA statement from `release-check --attest`. |
