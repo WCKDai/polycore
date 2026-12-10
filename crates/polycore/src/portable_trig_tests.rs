@@ -65,7 +65,7 @@ impl Fx {
     fn shr(self, n: u32) -> Fx {
         let mut out = Fx { neg: self.neg, mag: [0; 7] };
         let (limbs, bits) = ((n / 64) as usize, n % 64);
-        for i in 0..7 {
+        for (i, slot) in out.mag.iter_mut().enumerate() {
             let src = i + limbs;
             if src >= 7 {
                 break;
@@ -74,7 +74,7 @@ impl Fx {
             if bits > 0 && src + 1 < 7 {
                 v |= self.mag[src + 1] << (64 - bits);
             }
-            out.mag[i] = v;
+            *slot = v;
         }
         out
     }
