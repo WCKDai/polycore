@@ -1,0 +1,85 @@
+name: release-attest
+
+# Signed provenance for a tagged release. On a version tag this workflow runs the full gate, builds
+# the artifacts, writes an in-toto/SLSA provenance statement with `eng release-check --attest`,
+# signs it keyless with cosign (GitHub OIDC; no long-lived key), verifies the signature against this
+# workflow's identity, and uploads artifact, statement and Sigstore bundle to the GitHub release.
+#
+# Not a pretend pipeline: the build step fails until the repository replaces it. Actions are pinned
+# to commit SHAs; update them deliberately. Review this file like any release tooling.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-attest-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  attest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write   # upload release assets
+      id-token: write   # keyless signing identity for cosign
+    env:
+      VERSION: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.12"
+
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: "v3.1.6"
+
+      # Add the repository's toolchain and scanners here, as in agent-verify.yml.
+
+      - name: Full gate on the tagged commit
+        run: ./.agents/bin/eng verify --profile full --ci
+
+      - name: Build release artifacts
+        run: |
+          echo "Replace this step with the repository's build; write artifacts to dist/." >&2
+          exit 1
+
+      - name: Release check and provenance statement
+        run: |
+          set -euo pipefail
+          version="${VERSION#v}"
+          ./.agents/bin/eng release-check --version "$version" \
+            --artifact "dist/${GITHUB_REPOSITORY#*/}-${version}.tar.gz" \
+            --notes "docs/releases/${version}.md" --rollback "docs/rollback-${version}.md" \
+            --attest dist/provenance.intoto.json
+          python3 -c "import json; json.dump(json.load(open('dist/provenance.intoto.json'))['predicate'], open('dist/predicate.json', 'w'))"
+
+      - name: Sign provenance (keyless) and verify the signature
+        run: |
+          set -euo pipefail
+          version="${VERSION#v}"
+          artifact="dist/${GITHUB_REPOSITORY#*/}-${version}.tar.gz"
+          cosign attest-blob --yes --type slsaprovenance1 --predicate dist/predicate.json \
+            --bundle dist/provenance.sigstore.json "$artifact"
+          cosign verify-blob-attestation --bundle dist/provenance.sigstore.json --type slsaprovenance1 \
+            --certificate-identity "${GITHUB_SERVER_URL}/${GITHUB_WORKFLOW_REF}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com "$artifact"
+          ./.agents/bin/eng provenance verify dist/provenance.intoto.json "$artifact"
+
+      - name: Upload to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="${VERSION#v}"
+          gh release upload "$VERSION" --clobber \
+            "dist/${GITHUB_REPOSITORY#*/}-${version}.tar.gz" \
+            dist/provenance.intoto.json dist/provenance.sigstore.json

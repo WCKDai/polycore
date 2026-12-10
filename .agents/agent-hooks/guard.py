@@ -108,31 +108,54 @@ def git_args(words):
     return rest[0], rest[1:]
 
 
+SUBSTITUTION = re.compile(r"\$\(([^()]*)\)|`([^`]*)`")
+
+
 def check_bash(command):
+    """The strictest decision over every command on the line: a later deny beats an earlier ask."""
+    pending = (None, None)
+    for decision, reason in _bash_decisions(command):
+        if decision == "deny":
+            return decision, reason
+        if decision == "ask" and pending[0] is None:
+            pending = (decision, reason)
+    return pending
+
+
+def _bash_decisions(command):
     command = strip_heredocs(command)
+    # $(...) and `...` run their own commands, quoted or not: check each body on its own, then check
+    # the rest with the substitutions replaced by a placeholder.
+    while True:
+        bodies = [a or b for a, b in SUBSTITUTION.findall(command)]
+        if not bodies:
+            break
+        for body in bodies:
+            yield check_bash(body)
+        command = SUBSTITUTION.sub("SUBST", command)
     for words in segments(command):
         sub, args = git_args(words)
         if sub == "add" and any(a in ("-A", "--all", ".", ":/", "-u", "--update") for a in args):
-            return "deny", "Stage explicit paths. `git add -A`, `--all`, `-u` and `.` can sweep in another agent's work (STANDARD.md: Concurrent agents)."
+            yield "deny", "Stage explicit paths. `git add -A`, `--all`, `-u` and `.` can sweep in another agent's work (STANDARD.md: Concurrent agents)."
         if sub in ("commit", "push", "merge", "am", "rebase") and "--no-verify" in args:
-            return "deny", "--no-verify skips the repository's gates. Fix what the hook reports instead (STANDARD.md: Non-negotiable rules)."
+            yield "deny", "--no-verify skips the repository's gates. Fix what the hook reports instead (STANDARD.md: Non-negotiable rules)."
         if sub == "commit" and any(re.fullmatch(r"-[a-zA-Z]*n[a-zA-Z]*", a) for a in args):
-            return "deny", "`git commit -n` is --no-verify. Fix what the hook reports instead."
+            yield "deny", "`git commit -n` is --no-verify. Fix what the hook reports instead."
         if sub == "stash" and (not args or args[0] in ("push", "save", "drop", "clear", "-u", "--include-untracked", "-k", "--keep-index", "-p", "-m")):
-            return "ask", "git stash hides changes that may belong to another agent. Confirm before stashing."
+            yield "ask", "git stash hides changes that may belong to another agent. Confirm before stashing."
         if sub == "reset" and "--hard" in args:
-            return "ask", "git reset --hard discards uncommitted work, possibly someone else's."
+            yield "ask", "git reset --hard discards uncommitted work, possibly someone else's."
         if sub == "clean" and any(re.fullmatch(r"-[a-zA-Z]*f[a-zA-Z]*", a) or a == "--force" for a in args):
-            return "ask", "git clean -f deletes untracked files, possibly someone else's."
+            yield "ask", "git clean -f deletes untracked files, possibly someone else's."
         if sub in ("checkout", "restore") and ("." in args or ":/" in args):
-            return "ask", f"git {sub} . discards every unstaged change in the tree."
+            yield "ask", f"git {sub} . discards every unstaged change in the tree."
         if sub == "push" and any(a in ("-f", "--force", "--force-with-lease", "--mirror") or a.startswith("--force-with-lease=") or (a.startswith("+") and len(a) > 1) for a in args):
-            return "ask", "Force push rewrites shared history. Confirm the branch and that nobody else relies on it."
+            yield "ask", "Force push rewrites shared history. Confirm the branch and that nobody else relies on it."
         if any(EVIDENCE.search(w) for w in words) and words[0] not in READ_ONLY_COMMANDS:
-            return "deny", "Evidence in .agents/evidence is hash-chained and only `eng` writes it. Don't modify it (STANDARD.md: Non-negotiable rules)."
+            yield "deny", "Evidence in .agents/evidence is hash-chained and only `eng` writes it. Don't modify it (STANDARD.md: Non-negotiable rules)."
     if re.search(r">>?\s*\S*(\.agents/evidence|\.eng-evidence)/", command):
-        return "deny", "Evidence in .agents/evidence is hash-chained and only `eng` writes it. Don't modify it."
-    return None, None
+        yield "deny", "Evidence in .agents/evidence is hash-chained and only `eng` writes it. Don't modify it."
+    return
 
 
 def check_write(path):
@@ -181,7 +204,7 @@ def extract(payload):
     for key in ("patch", "input"):
         if isinstance(data.get(key), str):
             paths += PATCH_PATH.findall(data[key])
-    if command and "apply_patch" in command:
+    if command and PATCH_PATH.search(command):  # apply_patch payloads, raw or via a shell heredoc
         paths += PATCH_PATH.findall(command)
     return tool, command, paths
 
@@ -195,16 +218,24 @@ def decide(payload, harness):
         if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
             return check_write(paths[0] if paths else "")
         return None, None
-    if command and "apply_patch" not in command:
+    # A bare patch body (Codex apply_patch) is file content, not a shell command; anything else is checked
+    # as shell, including a shell command that also applies a patch.
+    is_patch = tool == "apply_patch" or (command or "").lstrip().startswith("*** Begin Patch")
+    if command and not is_patch:
         decision, reason = check_bash(command)
-        if decision:
+        if decision == "deny":
             return decision, reason
+        pending = (decision, reason)
+    else:
+        pending = (None, None)
     if paths and not READ_ONLY_TOOL.search(tool):
         for path in paths:
             decision, reason = check_write(path)
-            if decision:
+            if decision == "deny":
                 return decision, reason
-    return None, None
+            if decision and pending[0] is None:
+                pending = (decision, reason)
+    return pending
 
 
 def main(argv=None):

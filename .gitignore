@@ -9,3 +9,4 @@ __pycache__/
 .agents/evidence/
 .worktrees/
 .eng-evidence/
+.agents/**/__pycache__/
